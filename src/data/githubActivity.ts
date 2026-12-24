@@ -28,6 +28,7 @@ export interface GithubActivity {
   totals: { repos: number; commits: number | null; prs: number | null };
   repos: RepoActivity[];
   calendar: Calendar | null;
+  allTime?: { total: number; since: number } | null; // since = year the account was created
 }
 
 export const githubActivity = data as GithubActivity;

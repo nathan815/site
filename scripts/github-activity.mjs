@@ -78,21 +78,26 @@ async function fetchRepos() {
   return rows;
 }
 
+async function graphql(query, variables) {
+  const res = await fetch(`${api}/graphql`, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, variables }),
+  });
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for graphql`);
+  const body = await res.json();
+  if (body.errors?.length) throw new Error(`graphql: ${body.errors[0].message}`);
+  return body.data;
+}
+
 // The contribution calendar is only available from the GraphQL API, which needs a token.
 // It holds per-day counts only (no repo names), so it is safe to publish.
 async function fetchCalendar() {
   const to = new Date();
   const from = new Date(to.getTime() - 364 * 864e5);
   const query = `query($login:String!,$from:DateTime!,$to:DateTime!){user(login:$login){contributionsCollection(from:$from,to:$to){contributionCalendar{totalContributions weeks{firstDay contributionDays{date weekday contributionCount}}}}}}`;
-  const res = await fetch(`${api}/graphql`, {
-    method: 'POST',
-    headers: { ...headers, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, variables: { login: user, from: from.toISOString(), to: to.toISOString() } }),
-  });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for graphql`);
-  const body = await res.json();
-  if (body.errors?.length) throw new Error(`graphql: ${body.errors[0].message}`);
-  const cal = body.data?.user?.contributionsCollection?.contributionCalendar;
+  const data = await graphql(query, { login: user, from: from.toISOString(), to: to.toISOString() });
+  const cal = data?.user?.contributionsCollection?.contributionCalendar;
   if (!cal) throw new Error('graphql: no contribution calendar in response');
   return {
     total: cal.totalContributions,
@@ -107,8 +112,8 @@ async function fetchCalendar() {
 // Tokenless fallback: the public profile serves the same calendar as an HTML fragment.
 // This is not an official API, so the parser is strict and any surprise is treated as a failure.
 const WEEKDAY_MS = 864e5;
-async function fetchCalendarPublic() {
-  const res = await fetch(`${web}/users/${user}/contributions`, {
+async function fetchPublicDays(query = '') {
+  const res = await fetch(`${web}/users/${user}/contributions${query}`, {
     headers: { 'User-Agent': headers['User-Agent'], Accept: 'text/html' },
   });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText} for the profile calendar`);
@@ -123,7 +128,11 @@ async function fetchCalendarPublic() {
     if (Number.isFinite(n)) counts.set(date, n);
   }
   if (counts.size < 300) throw new Error(`profile calendar parsed only ${counts.size} days; the page layout may have changed`);
+  return counts;
+}
 
+async function fetchCalendarPublic() {
+  const counts = await fetchPublicDays();
   const byWeek = new Map();
   let total = 0;
   for (const [date, n] of [...counts].sort()) {
@@ -135,6 +144,32 @@ async function fetchCalendarPublic() {
     total += n;
   }
   return { total, weeks: [...byWeek].map(([start, days]) => ({ start, days })) };
+}
+
+// All-time total: one calendar per year since the account was created, added up.
+// All years must succeed, so a partial sum is never published.
+async function fetchAllTime() {
+  const { created_at } = await (await gh(`/users/${user}`)).json();
+  const since = new Date(created_at).getUTCFullYear();
+  const thisYear = new Date().getUTCFullYear();
+  if (!(since >= 2007 && since <= thisYear)) throw new Error(`unexpected account creation date ${created_at}`);
+  const years = Array.from({ length: thisYear - since + 1 }, (_, i) => since + i);
+
+  if (token) {
+    try {
+      const parts = years.map((y) => `y${y}:contributionsCollection(from:"${y}-01-01T00:00:00Z",to:"${y}-12-31T23:59:59Z"){contributionCalendar{totalContributions}}`);
+      const data = await graphql(`query($login:String!){user(login:$login){${parts.join(' ')}}}`, { login: user });
+      const total = years.reduce((sum, y) => sum + data.user[`y${y}`].contributionCalendar.totalContributions, 0);
+      return { total, since };
+    } catch (e) {
+      console.warn(`github-activity: GraphQL all-time total failed (${e.message}); trying the public profile`);
+    }
+  }
+  let total = 0;
+  for (const y of years) {
+    for (const n of (await fetchPublicDays(`?from=${y}-01-01&to=${y}-12-31`)).values()) total += n;
+  }
+  return { total, since };
 }
 
 function readExisting() {
@@ -149,6 +184,7 @@ async function main() {
   const prev = readExisting();
   let repos = prev.repos;
   let calendar = prev.calendar ?? null;
+  let allTime = prev.allTime ?? null;
   let changed = false;
 
   try {
@@ -178,6 +214,13 @@ async function main() {
     changed = true;
   }
 
+  try {
+    allTime = await fetchAllTime();
+    changed = true;
+  } catch (e) {
+    console.warn(`github-activity: all-time total skipped (${e.message}); keeping existing data`);
+  }
+
   if (!changed) return;
   const rows = repos ?? [];
   const data = {
@@ -191,9 +234,10 @@ async function main() {
     },
     repos: rows,
     calendar,
+    allTime,
   };
   fs.writeFileSync(out, JSON.stringify(data, null, 2) + '\n');
-  console.log(`github-activity: wrote ${rows.length} repos${calendar ? `, ${calendar.total} contributions in ${calendar.weeks.length} weeks` : ''}`);
+  console.log(`github-activity: wrote ${rows.length} repos${calendar ? `, ${calendar.total} contributions in ${calendar.weeks.length} weeks` : ''}${allTime ? `, ${allTime.total} all time` : ''}`);
 }
 
 main().catch((e) => {

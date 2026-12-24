@@ -125,55 +125,130 @@ ${lineCss}@keyframes blink{50%{opacity:0}}.caret{animation:blink 1.1s steps(1) i
 }
 
 /* ---------- stats ---------- */
-// Numbers only: GitHub already shows the contribution graph right below the README.
-export function streaks(cal: Calendar): { current: number; longest: number; active: number } {
-  const days = cal.weeks.flatMap((w) => w.days).filter((n): n is number => n !== null);
-  let longest = 0, run = 0;
-  for (const n of days) {
-    run = n > 0 ? run + 1 : 0;
-    longest = Math.max(longest, run);
+// Leaves out the contribution graph: GitHub already shows it right below the README.
+interface Day { date: string; weekday: number; count: number }
+export interface Streak { days: number; start: string; end: string }
+
+export const calendarDays = (cal: Calendar): Day[] =>
+  cal.weeks.flatMap((w) =>
+    w.days.flatMap((count, weekday) =>
+      count === null ? [] : [{ date: new Date(Date.parse(w.start) + weekday * 864e5).toISOString().slice(0, 10), weekday, count }],
+    ),
+  );
+
+export function streaks(days: Day[], today: string): { current: Streak; longest: Streak } {
+  const none: Streak = { days: 0, start: '', end: '' };
+  let longest = none, run = none;
+  let current = none;
+  for (const d of days) {
+    if (d.count > 0) run = { days: run.days + 1, start: run.start || d.date, end: d.date };
+    // Today is still in progress, so an empty today does not end the streak. An older last day
+    // means the data is stale, and its zero is final.
+    else if (d.date < today) run = none;
+    if (run.days > longest.days) longest = run;
+    current = run;
   }
-  // The last day is still in progress, so an empty one does not end the streak yet.
-  let i = days.length - 1;
-  if (days[i] === 0) i--;
-  let current = 0;
-  for (; i >= 0 && days[i] > 0; i--) current++;
-  return { current, longest, active: days.filter((n) => n > 0).length };
+  return { current, longest };
 }
 
-export function statsCard(a: GithubActivity, theme: Theme, size: Size): string {
+function range({ days, start, end }: Streak): string {
+  if (days === 0) return 'starts with the next one';
+  const o: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
+  if (start.slice(0, 4) !== end.slice(0, 4)) o.year = 'numeric';
+  return days === 1 ? date(start, o) : `${date(start, o)} – ${date(end, o)}`;
+}
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+export function statsCard(a: GithubActivity, theme: Theme, size: Size, today = new Date().toISOString().slice(0, 10)): string {
   const p = palettes[theme];
   const wide = size === 'wide';
-  const w = WIDTH[size], x = PAD[size], inner = w - 2 * x;
-  const cal = a.calendar;
-  if (!cal) {
+  const w = WIDTH[size], x = PAD[size];
+  const days = a.calendar ? calendarDays(a.calendar) : [];
+  if (!a.calendar || !days.length) {
     return svg({ w, h: 90, p, title: 'Contribution data is not available right now', body: text('Contribution data is refreshing. Check back soon.', { x, y: 50, size: wide ? 14 : 11.5, fill: p.muted }) });
   }
-  const s = streaks(cal);
-  const stats = [
-    { value: num(cal.total), label: 'contributions' },
-    { value: plural(s.current, 'day'), label: 'current streak' },
-    { value: plural(s.longest, 'day'), label: 'longest streak' },
-    { value: num(s.active), label: 'active days' },
-  ];
-  const cols = wide ? 4 : 2;
-  const top = wide ? 40 : 36;
-  const statRows = Math.ceil(stats.length / cols);
-  const body: string[] = [
-    text('$ git log --since="1 year"', { x, y: top, size: wide ? 15 : 13, fill: p.accent }),
-    ...stats.flatMap((st, i) => {
-      const sx = x + (i % cols) * (inner / cols);
-      const sy = top + 46 + Math.floor(i / cols) * 60;
-      return [text(st.value, { x: sx, y: sy, size: wide ? 28 : 24, weight: 700, fill: i === 1 ? p.accent : p.text }), text(st.label, { x: sx, y: sy + 20, size: 12, fill: p.muted })];
-    }),
-  ];
+  const total = a.calendar.total;
+  const { current, longest } = streaks(days, today);
+  const active = days.filter((d) => d.count > 0).length;
+  const busiest = days.reduce((m, d) => (d.count > m.count ? d : m));
+  const byWeekday = WEEKDAYS.map((_, i) => days.reduce((n, d) => n + (d.weekday === i ? d.count : 0), 0));
+  const top = Math.max(...byWeekday);
+  const topDay = byWeekday.indexOf(top);
+  const through = date(days[days.length - 1].date, { month: 'short', day: 'numeric', year: 'numeric' });
+  const busiestDate = date(busiest.date, { month: 'short', day: 'numeric' });
+  const activeText = plural(active, 'active day');
+  const busiestText = `busiest ${busiestDate} (${num(busiest.count)})`;
+  const throughText = `Last 12 months, through ${through}`;
+  const label = (s: string, lx: number, y: number) => text(s, { x: lx, y, size: 12, fill: p.muted });
+  const value = (s: string, lx: number, y: number, fs = 13) => text(s, { x: lx, y, size: fs, weight: fs > 13 ? 700 : 500, fill: p.text });
+  const line = (x1: number, y1: number, x2: number, y2: number) => `<path d="M${x1} ${y1}L${x2} ${y2}" stroke="${p.border}"/>`;
 
-  const fy = top + 46 + (statRows - 1) * 60 + 50;
-  const updated = date(a.generatedAt, { month: 'short', day: 'numeric', year: 'numeric' });
-  body.push(text(`Last 12 months, updated ${updated}`, { x, y: fy, size: 11, fill: p.muted }));
+  // Contributions in the last year and all time. The all-time part is left out until it has been fetched.
+  const all = a.allTime;
+  const totals = (ox: number, oy: number) => {
+    const c2 = wide ? ox : ox + 190; // second column on phones
+    const y2 = wide ? oy + 91 : oy + 32;
+    return [
+      value(num(total), ox, oy + 32, 38), label('contributions, last year', ox, oy + 54),
+      ...(all ? [value(num(all.total), c2, y2, wide ? 22 : 24), label(`all time, since ${all.since}`, c2, wide ? y2 + 19 : oy + 54)] : []),
+    ].join('');
+  };
+
+  // Ring: the current streak as a share of the longest one.
+  const R = 42, C = 2 * Math.PI * R;
+  const share = longest.days ? current.days / longest.days : 0;
+  const record = current.days > 0 && share === 1;
+  const streakPart = (ox: number, oy: number) => {
+    const cx = ox + 47, cy = oy + 59, tx = ox + 114;
+    return [
+      `<circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="${p.border}" stroke-width="8"/>`,
+      share > 0 ? `<circle class="ring" cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="${p.accent}" stroke-width="8" stroke-linecap="round" stroke-dasharray="${r2(C * share)} ${r2(C + 10)}" transform="rotate(-90 ${cx} ${cy})"/>` : '',
+      text(num(current.days), { x: cx, y: cy + 6, size: 28, weight: 700, fill: p.text, anchor: 'middle' }),
+      text(current.days === 1 ? 'day' : 'days', { x: cx, y: cy + 22, size: 11, fill: p.muted, anchor: 'middle' }),
+      label(record ? 'current streak, a new best' : 'current streak', tx, oy + 18), value(range(current), tx, oy + 37),
+      value(plural(longest.days, 'day'), tx, oy + 78, 22), label('longest streak', tx, oy + 96), value(range(longest), tx, oy + 115),
+    ].join('');
+  };
+
+  // Contributions by weekday; only the top day is highlighted and labeled.
+  const weekdayPart = (ox: number, oy: number, pw: number) => {
+    const pitch = pw / 7, bw = Math.min(24, pitch - 6), maxH = 62, base = oy + 98;
+    return [
+      label('by weekday', ox, oy + 12),
+      ...byWeekday.map((n, i) => {
+        const h = top ? (n / top) * maxH : 0;
+        const bx = r2(ox + i * pitch + (pitch - bw) / 2), mid = ox + (i + 0.5) * pitch;
+        const r = Math.min(4, h);
+        const bar = h ? `<path class="bar" style="animation-delay:${i * 60}ms" d="M${bx} ${base}v${r2(r - h)}q0 ${r2(-r)} ${r2(r)} ${r2(-r)}h${r2(bw - 2 * r)}q${r2(r)} 0 ${r2(r)} ${r2(r)}v${r2(h - r)}z" fill="${p.accent}" fill-opacity="${i === topDay ? 1 : 0.4}"/>` : '';
+        return bar
+          + (top && i === topDay ? text(num(n), { x: mid, y: base - h - 6, size: 11, weight: 700, fill: p.text, anchor: 'middle' }) : '')
+          + text(WEEKDAYS[i].slice(0, 2), { x: mid, y: base + 16, size: 11, fill: i === topDay ? p.text : p.muted, anchor: 'middle' });
+      }),
+      line(ox, base + 0.5, ox + pw, base + 0.5),
+    ].join('');
+  };
+
+  // Everything is drawn in its final state; the animations only play it in, and only once.
+  const css = `.ring{animation:ring 1.2s ease-out}@keyframes ring{from{stroke-dasharray:0 ${r2(C + 10)}}}
+.bar{transform-box:fill-box;transform-origin:bottom;animation:bar .6s ease-out backwards}@keyframes bar{from{transform:scaleY(0)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+`;
+  const y0 = wide ? 66 : 62;
+  const h = wide ? 226 : 492;
+  const body = [
+    text('$ git log --oneline | stats', { x, y: wide ? 40 : 36, size: wide ? 15 : 13, fill: p.accent }),
+    ...(wide
+      ? [totals(x, y0), line(222.5, y0, 222.5, y0 + 118), streakPart(250, y0), line(578.5, y0, 578.5, y0 + 118), weekdayPart(606, y0, w - x - 606)]
+      : [totals(x, y0), line(x, y0 + 76.5, w - x, y0 + 76.5), streakPart(x, y0 + 96), line(x, y0 + 232.5, w - x, y0 + 232.5), weekdayPart(x, y0 + 248, w - 2 * x)]),
+    ...(wide
+      ? [text(`${activeText}  ·  ${busiestText}`, { x, y: h - 16, size: 11, fill: p.muted }), text(throughText, { x: w - x, y: h - 16, size: 11, fill: p.muted, anchor: 'end' })]
+      : [text(`${activeText} · ${busiestText}`, { x, y: h - 35, size: 11, fill: p.muted }), text(throughText, { x, y: h - 17, size: 11, fill: p.muted })]),
+  ].join('\n');
+  const spoken = (k: Streak) => plural(k.days, 'day') + (k.days ? ` (${range(k)})` : '');
   return svg({
-    w, h: Math.ceil(fy + 20), p, body: body.join('\n'),
-    title: `${num(cal.total)} contributions in the last year on ${s.active} active days. Current streak ${plural(s.current, 'day')}, longest ${plural(s.longest, 'day')}.`,
+    w, h, p, css, body,
+    title: `${num(total)} contributions in the last year on ${plural(active, 'active day')}${all ? `, ${num(all.total)} all time since ${all.since}` : ''}. Current streak ${spoken(current)}, longest ${spoken(longest)}. Busiest day ${busiestDate} with ${num(busiest.count)}. By weekday: ${WEEKDAYS.map((d, i) => `${d} ${num(byWeekday[i])}`).join(', ')}.`,
   });
 }
 
