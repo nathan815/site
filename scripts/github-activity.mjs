@@ -146,8 +146,21 @@ async function fetchCalendarPublic() {
   return { total, weeks: [...byWeek].map(([start, days]) => ({ start, days })) };
 }
 
-// All-time total: one calendar per year since the account was created, added up.
-// All years must succeed, so a partial sum is never published.
+// Longest run of consecutive days with contributions, from a YYYY-MM-DD -> count map.
+function longestStreak(counts) {
+  let best = { days: 0, start: '', end: '' };
+  let run = null;
+  for (const [date, n] of [...counts].sort()) {
+    const follows = run && Date.parse(date) - Date.parse(run.end) === WEEKDAY_MS;
+    if (n === 0) run = null;
+    else run = follows ? { ...run, days: run.days + 1, end: date } : { days: 1, start: date, end: date };
+    if (run && run.days > best.days) best = run;
+  }
+  return best;
+}
+
+// All-time total and longest streak, from one calendar per year since the account was created.
+// All years must succeed, so partial numbers are never published.
 async function fetchAllTime() {
   const { created_at } = await (await gh(`/users/${user}`)).json();
   const since = new Date(created_at).getUTCFullYear();
@@ -155,21 +168,23 @@ async function fetchAllTime() {
   if (!(since >= 2007 && since <= thisYear)) throw new Error(`unexpected account creation date ${created_at}`);
   const years = Array.from({ length: thisYear - since + 1 }, (_, i) => since + i);
 
+  const summary = (counts) => ({ total: [...counts.values()].reduce((a, b) => a + b, 0), since, longest: longestStreak(counts) });
+
   if (token) {
     try {
-      const parts = years.map((y) => `y${y}:contributionsCollection(from:"${y}-01-01T00:00:00Z",to:"${y}-12-31T23:59:59Z"){contributionCalendar{totalContributions}}`);
+      const parts = years.map((y) => `y${y}:contributionsCollection(from:"${y}-01-01T00:00:00Z",to:"${y}-12-31T23:59:59Z"){contributionCalendar{weeks{contributionDays{date contributionCount}}}}`);
       const data = await graphql(`query($login:String!){user(login:$login){${parts.join(' ')}}}`, { login: user });
-      const total = years.reduce((sum, y) => sum + data.user[`y${y}`].contributionCalendar.totalContributions, 0);
-      return { total, since };
+      const days = years.flatMap((y) => data.user[`y${y}`].contributionCalendar.weeks.flatMap((w) => w.contributionDays));
+      return summary(new Map(days.map((d) => [d.date, d.contributionCount])));
     } catch (e) {
-      console.warn(`github-activity: GraphQL all-time total failed (${e.message}); trying the public profile`);
+      console.warn(`github-activity: GraphQL all-time data failed (${e.message}); trying the public profile`);
     }
   }
-  let total = 0;
+  const counts = new Map();
   for (const y of years) {
-    for (const n of (await fetchPublicDays(`?from=${y}-01-01&to=${y}-12-31`)).values()) total += n;
+    for (const [date, n] of await fetchPublicDays(`?from=${y}-01-01&to=${y}-12-31`)) counts.set(date, n);
   }
-  return { total, since };
+  return summary(counts);
 }
 
 function readExisting() {
@@ -218,7 +233,7 @@ async function main() {
     allTime = await fetchAllTime();
     changed = true;
   } catch (e) {
-    console.warn(`github-activity: all-time total skipped (${e.message}); keeping existing data`);
+    console.warn(`github-activity: all-time data skipped (${e.message}); keeping existing data`);
   }
 
   if (!changed) return;

@@ -21,6 +21,18 @@ export interface Calendar {
   weeks: CalendarWeek[];
 }
 
+export interface Streak {
+  days: number;
+  start: string; // YYYY-MM-DD, empty when days is 0
+  end: string;
+}
+
+export interface AllTime {
+  total: number;
+  since: number; // year the account was created
+  longest: Streak;
+}
+
 export interface GithubActivity {
   generatedAt: string;
   user: string;
@@ -28,7 +40,7 @@ export interface GithubActivity {
   totals: { repos: number; commits: number | null; prs: number | null };
   repos: RepoActivity[];
   calendar: Calendar | null;
-  allTime?: { total: number; since: number } | null; // since = year the account was created
+  allTime?: AllTime | null;
 }
 
 export const githubActivity = data as GithubActivity;

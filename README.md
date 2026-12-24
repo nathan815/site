@@ -25,7 +25,7 @@ Shows a contribution heatmap, a weekly contributions bar chart, and recently act
 
 - **Repos and counts:** public REST API, no token needed. A token only raises rate limits.
 - **Contribution calendar:** with `GITHUB_TOKEN` set it uses the official GraphQL API (a read-only token with access to public data is enough). Without one it falls back to the public profile page's calendar, which is unofficial and may break if GitHub changes the page.
-- **All-time total:** the same calendar for each year since the account was created, added up. It only shows on the profile stats card.
+- **All-time total and longest streak:** taken from the same calendar for each year since the account was created. They only show on the profile stats card.
 - **Failure:** each part fails on its own, the previous data is kept, and the build continues. Until the first successful run the graphs are hidden.
 - **Freshness:** the data only updates when the site builds. `.github/workflows/daily-rebuild.yml` triggers a Netlify build every day through a build hook.
 

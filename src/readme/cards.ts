@@ -5,7 +5,7 @@
 // fonts or images, and no page CSS variables. The font is embedded, and colors come per theme.
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Calendar, GithubActivity } from '../data/githubActivity';
+import type { Calendar, GithubActivity, Streak } from '../data/githubActivity';
 
 export type Theme = 'light' | 'dark';
 export type Size = 'wide' | 'narrow'; // narrow is for phones, where a wide card would shrink to unreadable text
@@ -127,7 +127,6 @@ ${lineCss}@keyframes blink{50%{opacity:0}}.caret{animation:blink 1.1s steps(1) i
 /* ---------- stats ---------- */
 // Leaves out the contribution graph: GitHub already shows it right below the README.
 interface Day { date: string; weekday: number; count: number }
-export interface Streak { days: number; start: string; end: string }
 
 export const calendarDays = (cal: Calendar): Day[] =>
   cal.weeks.flatMap((w) =>
@@ -151,11 +150,14 @@ export function streaks(days: Day[], today: string): { current: Streak; longest:
   return { current, longest };
 }
 
-function range({ days, start, end }: Streak): string {
+// Adds the year only where it is needed: for older streaks, and for ones that cross New Year.
+function range({ days, start, end }: Streak, today: string): string {
   if (days === 0) return 'starts with the next one';
   const o: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
-  if (start.slice(0, 4) !== end.slice(0, 4)) o.year = 'numeric';
-  return days === 1 ? date(start, o) : `${date(start, o)} – ${date(end, o)}`;
+  const withYear = { ...o, year: 'numeric' } as const;
+  const sameYear = start.slice(0, 4) === end.slice(0, 4);
+  const last = date(end, sameYear && end.slice(0, 4) === today.slice(0, 4) ? o : withYear);
+  return days === 1 ? last : `${date(start, sameYear ? o : withYear)} – ${last}`;
 }
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -169,7 +171,11 @@ export function statsCard(a: GithubActivity, theme: Theme, size: Size, today = n
     return svg({ w, h: 90, p, title: 'Contribution data is not available right now', body: text('Contribution data is refreshing. Check back soon.', { x, y: 50, size: wide ? 14 : 11.5, fill: p.muted }) });
   }
   const total = a.calendar.total;
-  const { current, longest } = streaks(days, today);
+  const all = a.allTime;
+  const recent = streaks(days, today);
+  const longest = all && all.longest.days > recent.longest.days ? all.longest : recent.longest;
+  // A current streak older than the calendar is only complete in the all-time data.
+  const current = recent.current.days > 0 && longest.end === recent.current.end ? longest : recent.current;
   const active = days.filter((d) => d.count > 0).length;
   const busiest = days.reduce((m, d) => (d.count > m.count ? d : m));
   const byWeekday = WEEKDAYS.map((_, i) => days.reduce((n, d) => n + (d.weekday === i ? d.count : 0), 0));
@@ -177,15 +183,14 @@ export function statsCard(a: GithubActivity, theme: Theme, size: Size, today = n
   const topDay = byWeekday.indexOf(top);
   const through = date(days[days.length - 1].date, { month: 'short', day: 'numeric', year: 'numeric' });
   const busiestDate = date(busiest.date, { month: 'short', day: 'numeric' });
-  const activeText = plural(active, 'active day');
+  const activeText = `${plural(active, 'active day')} last year`;
   const busiestText = `busiest ${busiestDate} (${num(busiest.count)})`;
-  const throughText = `Last 12 months, through ${through}`;
+  const throughText = `Data through ${through}`;
   const label = (s: string, lx: number, y: number) => text(s, { x: lx, y, size: 12, fill: p.muted });
   const value = (s: string, lx: number, y: number, fs = 13) => text(s, { x: lx, y, size: fs, weight: fs > 13 ? 700 : 500, fill: p.text });
   const line = (x1: number, y1: number, x2: number, y2: number) => `<path d="M${x1} ${y1}L${x2} ${y2}" stroke="${p.border}"/>`;
 
   // Contributions in the last year and all time. The all-time part is left out until it has been fetched.
-  const all = a.allTime;
   const totals = (ox: number, oy: number) => {
     const c2 = wide ? ox : ox + 190; // second column on phones
     const y2 = wide ? oy + 91 : oy + 32;
@@ -199,6 +204,7 @@ export function statsCard(a: GithubActivity, theme: Theme, size: Size, today = n
   const R = 42, C = 2 * Math.PI * R;
   const share = longest.days ? current.days / longest.days : 0;
   const record = current.days > 0 && share === 1;
+  const rangeSize = (k: Streak) => (range(k, today).length > 22 ? 12 : 13);
   const streakPart = (ox: number, oy: number) => {
     const cx = ox + 47, cy = oy + 59, tx = ox + 114;
     return [
@@ -206,8 +212,8 @@ export function statsCard(a: GithubActivity, theme: Theme, size: Size, today = n
       share > 0 ? `<circle class="ring" cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="${p.accent}" stroke-width="8" stroke-linecap="round" stroke-dasharray="${r2(C * share)} ${r2(C + 10)}" transform="rotate(-90 ${cx} ${cy})"/>` : '',
       text(num(current.days), { x: cx, y: cy + 6, size: 28, weight: 700, fill: p.text, anchor: 'middle' }),
       text(current.days === 1 ? 'day' : 'days', { x: cx, y: cy + 22, size: 11, fill: p.muted, anchor: 'middle' }),
-      label(record ? 'current streak, a new best' : 'current streak', tx, oy + 18), value(range(current), tx, oy + 37),
-      value(plural(longest.days, 'day'), tx, oy + 78, 22), label('longest streak', tx, oy + 96), value(range(longest), tx, oy + 115),
+      label(record ? 'current streak, a new best' : 'current streak', tx, oy + 18), value(range(current, today), tx, oy + 37, rangeSize(current)),
+      value(plural(longest.days, 'day'), tx, oy + 78, 22), label(all ? 'longest streak, all time' : 'longest streak, last year', tx, oy + 96), value(range(longest, today), tx, oy + 115, rangeSize(longest)),
     ].join('');
   };
 
@@ -215,7 +221,7 @@ export function statsCard(a: GithubActivity, theme: Theme, size: Size, today = n
   const weekdayPart = (ox: number, oy: number, pw: number) => {
     const pitch = pw / 7, bw = Math.min(24, pitch - 6), maxH = 62, base = oy + 98;
     return [
-      label('by weekday', ox, oy + 12),
+      label('by weekday, last year', ox, oy + 12),
       ...byWeekday.map((n, i) => {
         const h = top ? (n / top) * maxH : 0;
         const bx = r2(ox + i * pitch + (pitch - bw) / 2), mid = ox + (i + 0.5) * pitch;
@@ -245,7 +251,7 @@ export function statsCard(a: GithubActivity, theme: Theme, size: Size, today = n
       ? [text(`${activeText}  ·  ${busiestText}`, { x, y: h - 16, size: 11, fill: p.muted }), text(throughText, { x: w - x, y: h - 16, size: 11, fill: p.muted, anchor: 'end' })]
       : [text(`${activeText} · ${busiestText}`, { x, y: h - 35, size: 11, fill: p.muted }), text(throughText, { x, y: h - 17, size: 11, fill: p.muted })]),
   ].join('\n');
-  const spoken = (k: Streak) => plural(k.days, 'day') + (k.days ? ` (${range(k)})` : '');
+  const spoken = (k: Streak) => plural(k.days, 'day') + (k.days ? ` (${range(k, today)})` : '');
   return svg({
     w, h, p, css, body,
     title: `${num(total)} contributions in the last year on ${plural(active, 'active day')}${all ? `, ${num(all.total)} all time since ${all.since}` : ''}. Current streak ${spoken(current)}, longest ${spoken(longest)}. Busiest day ${busiestDate} with ${num(busiest.count)}. By weekday: ${WEEKDAYS.map((d, i) => `${d} ${num(byWeekday[i])}`).join(', ')}.`,
