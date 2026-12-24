@@ -3,6 +3,7 @@
 //
 // Env: GITHUB_TOKEN (optional; raises rate limits and enables the official GraphQL calendar),
 //      GITHUB_USER (default nathan815), ACTIVITY_WINDOW_DAYS (default 90),
+//      ACTIVITY_TIMEOUT_MS (per request, default 15000), SITE_URL (default https://nathancj.com),
 //      GITHUB_API_URL (default https://api.github.com), GITHUB_WEB_URL (default https://github.com).
 // Each part fails independently. On failure the previous data for that part is kept
 // and the build continues. The token is only sent as an Authorization header.
@@ -15,6 +16,8 @@ const windowDays = Number(process.env.ACTIVITY_WINDOW_DAYS || 90);
 const api = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/$/, '');
 const web = (process.env.GITHUB_WEB_URL || 'https://github.com').replace(/\/$/, '');
 const token = process.env.GITHUB_TOKEN;
+const site = (process.env.SITE_URL || 'https://nathancj.com').replace(/\/$/, '');
+const timeoutMs = Number(process.env.ACTIVITY_TIMEOUT_MS || 15000);
 const maxRepos = 8;
 const exclude = new Set([user, 'pr-reviewer']); // profile README repo and repos hidden from the site
 const out = path.join(path.dirname(fileURLToPath(import.meta.url)), '../src/data/github-activity.json');
@@ -26,8 +29,14 @@ const headers = {
   ...(token ? { Authorization: `Bearer ${token}` } : {}),
 };
 
+const WEEKDAY_MS = 864e5;
+const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+// Without a time limit, one server that never answers could hold up the build.
+const request = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+
 async function gh(url) {
-  const res = await fetch(url.startsWith('http') ? url : api + url, { headers });
+  const res = await request(url.startsWith('http') ? url : api + url, { headers });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
   return res;
 }
@@ -79,7 +88,7 @@ async function fetchRepos() {
 }
 
 async function graphql(query, variables) {
-  const res = await fetch(`${api}/graphql`, {
+  const res = await request(`${api}/graphql`, {
     method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, variables }),
@@ -111,28 +120,39 @@ async function fetchCalendar() {
 
 // Tokenless fallback: the public profile serves the same calendar as an HTML fragment.
 // This is not an official API, so the parser is strict and any surprise is treated as a failure.
-const WEEKDAY_MS = 864e5;
 async function fetchPublicDays(query = '') {
-  const res = await fetch(`${web}/users/${user}/contributions${query}`, {
+  const res = await request(`${web}/users/${user}/contributions${query}`, {
     headers: { 'User-Agent': headers['User-Agent'], Accept: 'text/html' },
   });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText} for the profile calendar`);
   const html = await res.text();
 
+  const today = isoDay(Date.now());
   const counts = new Map(); // YYYY-MM-DD -> count
   for (const cell of html.matchAll(/<td\b[^>]*\bdata-date="(\d{4}-\d{2}-\d{2})"[^>]*\bid="([^"]+)"[^>]*>/g)) {
     const [, date, id] = cell;
-    const tip = html.match(new RegExp(`<tool-tip\\b[^>]*\\bfor="${id}"[^>]*>\\s*([^<]*?)\\s*</tool-tip>`));
-    if (!tip) continue;
-    const n = /^No contributions/i.test(tip[1]) ? 0 : Number((tip[1].match(/^([\d,]+) contribution/i) ?? [])[1]?.replace(/,/g, ''));
-    if (Number.isFinite(n)) counts.set(date, n);
+    if (date > today) continue;
+    const tip = html.match(new RegExp(`<tool-tip\\b[^>]*\\bfor="${id}"[^>]*>\\s*([^<]*?)\\s*</tool-tip>`))?.[1] ?? '';
+    const n = /^No contributions/i.test(tip) ? 0 : Number((tip.match(/^([\d,]+) contribution/i) ?? [])[1]?.replace(/,/g, ''));
+    if (!Number.isFinite(n)) throw new Error(`profile calendar has no readable count for ${date}; the page layout may have changed`);
+    counts.set(date, n);
   }
-  if (counts.size < 300) throw new Error(`profile calendar parsed only ${counts.size} days; the page layout may have changed`);
   return counts;
+}
+
+// A missing day would lower the total and break a streak, so every day has to be there.
+// Today itself may be absent, depending on the time zone GitHub uses.
+function assertComplete(counts, from, to) {
+  const end = Math.min(Date.parse(to), Date.parse(isoDay(Date.now())) - WEEKDAY_MS);
+  for (let t = Date.parse(from); t <= end; t += WEEKDAY_MS) {
+    if (!counts.has(isoDay(t))) throw new Error(`calendar is missing ${isoDay(t)}`);
+  }
 }
 
 async function fetchCalendarPublic() {
   const counts = await fetchPublicDays();
+  if (counts.size < 300) throw new Error(`profile calendar has only ${counts.size} days; the page layout may have changed`);
+  assertComplete(counts, [...counts.keys()].sort()[0], isoDay(Date.now()));
   const byWeek = new Map();
   let total = 0;
   for (const [date, n] of [...counts].sort()) {
@@ -146,36 +166,41 @@ async function fetchCalendarPublic() {
   return { total, weeks: [...byWeek].map(([start, days]) => ({ start, days })) };
 }
 
-// Longest run of consecutive days with contributions, from a YYYY-MM-DD -> count map.
-function longestStreak(counts) {
-  let best = { days: 0, start: '', end: '' };
-  let run = null;
+// Longest and most recent runs of consecutive days with contributions, from a complete day map.
+function streaks(counts) {
+  let longest = { days: 0, start: '', end: '' };
+  let latest = longest;
+  let open = false;
   for (const [date, n] of [...counts].sort()) {
-    const follows = run && Date.parse(date) - Date.parse(run.end) === WEEKDAY_MS;
-    if (n === 0) run = null;
-    else run = follows ? { ...run, days: run.days + 1, end: date } : { days: 1, start: date, end: date };
-    if (run && run.days > best.days) best = run;
+    if (n > 0) {
+      latest = open ? { ...latest, days: latest.days + 1, end: date } : { days: 1, start: date, end: date };
+      if (latest.days > longest.days) longest = latest;
+    }
+    open = n > 0;
   }
-  return best;
+  return { longest, latest };
 }
 
-// All-time total and longest streak, from one calendar per year since the account was created.
-// All years must succeed, so partial numbers are never published.
+// All-time total and streaks, from one calendar per year since the account was created.
+// All years must be complete, so partial numbers are never published.
 async function fetchAllTime() {
   const { created_at } = await (await gh(`/users/${user}`)).json();
   const since = new Date(created_at).getUTCFullYear();
   const thisYear = new Date().getUTCFullYear();
   if (!(since >= 2007 && since <= thisYear)) throw new Error(`unexpected account creation date ${created_at}`);
   const years = Array.from({ length: thisYear - since + 1 }, (_, i) => since + i);
-
-  const summary = (counts) => ({ total: [...counts.values()].reduce((a, b) => a + b, 0), since, longest: longestStreak(counts) });
+  const summary = (counts) => {
+    assertComplete(counts, `${since}-01-01`, `${thisYear}-12-31`);
+    return { total: [...counts.values()].reduce((a, b) => a + b, 0), since, ...streaks(counts) };
+  };
 
   if (token) {
     try {
       const parts = years.map((y) => `y${y}:contributionsCollection(from:"${y}-01-01T00:00:00Z",to:"${y}-12-31T23:59:59Z"){contributionCalendar{weeks{contributionDays{date contributionCount}}}}`);
       const data = await graphql(`query($login:String!){user(login:$login){${parts.join(' ')}}}`, { login: user });
+      const today = isoDay(Date.now());
       const days = years.flatMap((y) => data.user[`y${y}`].contributionCalendar.weeks.flatMap((w) => w.contributionDays));
-      return summary(new Map(days.map((d) => [d.date, d.contributionCount])));
+      return summary(new Map(days.filter((d) => d.date <= today).map((d) => [d.date, d.contributionCount])));
     } catch (e) {
       console.warn(`github-activity: GraphQL all-time data failed (${e.message}); trying the public profile`);
     }
@@ -187,16 +212,26 @@ async function fetchAllTime() {
   return summary(counts);
 }
 
-function readExisting() {
+// Data to fall back on. Netlify builds start from the committed file, which can be months old,
+// so the copy published by the last deploy is used when it is newer.
+async function readExisting() {
+  let local = {};
   try {
-    return JSON.parse(fs.readFileSync(out, 'utf8'));
-  } catch {
-    return {};
+    local = JSON.parse(fs.readFileSync(out, 'utf8'));
+  } catch {}
+  try {
+    const res = await request(`${site}/readme/activity.json`);
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    const live = await res.json();
+    if (live.user === user && Array.isArray(live.repos) && live.generatedAt > (local.generatedAt ?? '')) return live;
+  } catch (e) {
+    console.warn(`github-activity: no data from the last deploy (${e.message}); falling back to the committed file if needed`);
   }
+  return local;
 }
 
 async function main() {
-  const prev = readExisting();
+  const prev = await readExisting();
   let repos = prev.repos;
   let calendar = prev.calendar ?? null;
   let allTime = prev.allTime ?? null;
@@ -236,7 +271,10 @@ async function main() {
     console.warn(`github-activity: all-time data skipped (${e.message}); keeping existing data`);
   }
 
-  if (!changed) return;
+  if (!changed) {
+    if (prev.generatedAt) fs.writeFileSync(out, JSON.stringify(prev, null, 2) + '\n');
+    return;
+  }
   const rows = repos ?? [];
   const data = {
     generatedAt: new Date().toISOString(),

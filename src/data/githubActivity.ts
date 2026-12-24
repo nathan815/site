@@ -31,6 +31,7 @@ export interface AllTime {
   total: number;
   since: number; // year the account was created
   longest: Streak;
+  latest: Streak; // most recent run, whether or not it is still going
 }
 
 export interface GithubActivity {
