@@ -23,3 +23,10 @@
   to = "https://nathancj.com/:splat"
   status = 301
   force = true
+
+# Profile README graphics. GitHub's image proxy follows this header, so keep it short enough
+# that the daily rebuild shows up soon after it finishes.
+[[headers]]
+  for = "/readme/*"
+  [headers.values]
+    Cache-Control = "public, max-age=3600"

@@ -30,6 +30,13 @@ Shows a contribution heatmap, a weekly contributions bar chart, and recently act
 
 The work activity charts (commits, PRs and AI sessions from a separate collector) are hidden until that project exists. See [issue 13](https://github.com/nathan815/site/issues/13).
 
+## GitHub profile graphics
+The images in the [profile README](https://github.com/nathan815/nathan815) are static SVGs built by this site from `src/data/site.ts` and the activity data above, so the daily rebuild refreshes them too. Drawing code is in `src/readme/cards.ts`, routes in `src/pages/readme/[card].svg.ts`.
+
+- **Cards:** `/readme/{header,contributions,repos}-{wide,narrow}-{light,dark}.svg`. The README picks one with `<picture>`; `narrow` is for phones.
+- **Link buttons:** `/readme/link-{site,linkedin,stackoverflow,devto}-{light,dark}.svg`.
+- **Keep the URLs stable:** the README points at them. GitHub proxies and caches the images, so changes can take a while to show.
+
 ## Backend (optional)
 A small Cloudflare Worker in `worker/` powers the terminal's live `status` and `ping` commands. See `worker/README.md`. Set `PUBLIC_API_URL` at build time to enable it. An earlier Go and Azure Container Apps version is documented for reference in `docs/azure-container-apps.md`.
 
