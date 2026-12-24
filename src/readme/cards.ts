@@ -5,30 +5,19 @@
 // fonts or images, and no page CSS variables. The font is embedded, and colors come per theme.
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Calendar, GithubActivity, RepoActivity } from '../data/githubActivity';
+import type { Calendar, GithubActivity } from '../data/githubActivity';
 
 export type Theme = 'light' | 'dark';
 export type Size = 'wide' | 'narrow'; // narrow is for phones, where a wide card would shrink to unreadable text
 
 interface Palette {
   surface: string; border: string; text: string; muted: string; accent: string;
-  levels: [string, string, string, string, string];
 }
 
-// Same values as src/styles/global.css. The levels are its color-mix() steps worked out,
-// because not every SVG renderer supports color-mix().
-const mix = (a: string, b: string, share: number) => {
-  const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
-  const [x, y] = [rgb(a), rgb(b)];
-  return '#' + x.map((v, i) => Math.round(v * share + y[i] * (1 - share)).toString(16).padStart(2, '0')).join('');
-};
-const palette = (surface: string, border: string, text: string, muted: string, accent: string): Palette => ({
-  surface, border, text, muted, accent,
-  levels: [mix(border, surface, 0.6), mix(accent, surface, 0.3), mix(accent, surface, 0.52), mix(accent, surface, 0.76), accent],
-});
+// Same values as src/styles/global.css.
 const palettes: Record<Theme, Palette> = {
-  light: palette('#ffffff', '#dde2e8', '#121820', '#5b6676', '#1f66c1'),
-  dark: palette('#151a21', '#252c36', '#e6e9ee', '#8a94a3', '#5aa0e6'),
+  light: { surface: '#ffffff', border: '#dde2e8', text: '#121820', muted: '#5b6676', accent: '#1f66c1' },
+  dark: { surface: '#151a21', border: '#252c36', text: '#e6e9ee', muted: '#8a94a3', accent: '#5aa0e6' },
 };
 
 const WIDTH: Record<Size, number> = { wide: 840, narrow: 400 };
@@ -44,25 +33,6 @@ const date = (iso: string, o: Intl.DateTimeFormatOptions) => new Date(iso).toLoc
 // Every JetBrains Mono glyph is 0.6em wide, so text can be measured without a layout engine.
 const CHAR = 0.6;
 const textWidth = (s: string, size: number) => [...s].length * size * CHAR;
-
-function wrap(s: string, maxChars: number, maxLines: number): string[] {
-  const lines: string[] = [];
-  let line = '';
-  for (const word of s.split(/\s+/).filter(Boolean)) {
-    if (line && line.length + 1 + word.length > maxChars) {
-      lines.push(line);
-      line = word;
-    } else line = line ? `${line} ${word}` : word;
-  }
-  if (line) lines.push(line);
-  const cut = lines.slice(0, maxLines);
-  const last = cut.length - 1;
-  if (lines.length > maxLines) cut[last] = `${cut[last]} …`;
-  return cut.map((l, i) => {
-    if (l.length <= maxChars) return l;
-    return i === last ? l.slice(0, maxChars - 1).replace(/[\s,.;:]*…?$/, '') + '…' : l.slice(0, maxChars);
-  });
-}
 
 let font: string | undefined;
 const fontData = () =>
@@ -154,7 +124,8 @@ ${lineCss}@keyframes blink{50%{opacity:0}}.caret{animation:blink 1.1s steps(1) i
   return svg({ w, h, p, css, body, title: `${d.name}, ${d.role} at ${d.org}, ${d.location}` });
 }
 
-/* ---------- contributions ---------- */
+/* ---------- stats ---------- */
+// Numbers only: GitHub already shows the contribution graph right below the README.
 export function streaks(cal: Calendar): { current: number; longest: number; active: number } {
   const days = cal.weeks.flatMap((w) => w.days).filter((n): n is number => n !== null);
   let longest = 0, run = 0;
@@ -170,7 +141,7 @@ export function streaks(cal: Calendar): { current: number; longest: number; acti
   return { current, longest, active: days.filter((n) => n > 0).length };
 }
 
-export function contributionsCard(a: GithubActivity, theme: Theme, size: Size): string {
+export function statsCard(a: GithubActivity, theme: Theme, size: Size): string {
   const p = palettes[theme];
   const wide = size === 'wide';
   const w = WIDTH[size], x = PAD[size], inner = w - 2 * x;
@@ -197,90 +168,13 @@ export function contributionsCard(a: GithubActivity, theme: Theme, size: Size): 
     }),
   ];
 
-  // Same quartile scale as the site's heatmap.
-  const nonZero = cal.weeks.flatMap((k) => k.days).filter((n): n is number => n !== null && n > 0).sort((m, n) => m - n);
-  const q = (f: number) => nonZero[Math.min(nonZero.length - 1, Math.floor(f * nonZero.length))] ?? 0;
-  const cuts = [q(0.25), q(0.5), q(0.75)];
-  const level = (n: number) => (n === 0 ? 0 : 1 + cuts.filter((c) => n > c).length);
-
-  const weeks = wide ? cal.weeks : cal.weeks.slice(-24);
-  const gy = top + 46 + (statRows - 1) * 60 + 62;
-  const pitch = (inner + 3) / weeks.length;
-  const cell = pitch - 3;
-  let lastLabel = { x: -Infinity, m: '' };
-  weeks.forEach((k, i) => {
-    const m = date(k.start, { month: 'short' });
-    const lx = x + i * pitch;
-    if (m !== lastLabel.m && lx - lastLabel.x >= 3 * pitch && lx + textWidth(m, 11) <= w - x) {
-      body.push(text(m, { x: lx, y: gy - 8, size: 11, fill: p.muted }));
-      lastLabel = { x: lx, m };
-    }
-    k.days.forEach((n, d) => {
-      if (n !== null) body.push(`<rect x="${r2(lx)}" y="${r2(gy + d * pitch)}" width="${r2(cell)}" height="${r2(cell)}" rx="2" fill="${p.levels[level(n)]}"/>`);
-    });
-  });
-
-  const fy = gy + 7 * pitch + 20;
+  const fy = top + 46 + (statRows - 1) * 60 + 50;
   const updated = date(a.generatedAt, { month: 'short', day: 'numeric', year: 'numeric' });
-  body.push(text(wide ? `Last 12 months, updated ${updated}` : `Graph: last ${weeks.length} weeks. ${updated}`, { x, y: fy, size: 11, fill: p.muted }));
-  if (wide) {
-    const lx = w - x - 5 * 15 + 3 - textWidth('More', 11) - 6;
-    body.push(text('Less', { x: lx - 6, y: fy, size: 11, fill: p.muted, anchor: 'end' }));
-    p.levels.forEach((c, i) => body.push(`<rect x="${r2(lx + i * 15)}" y="${r2(fy - 10)}" width="12" height="12" rx="2" fill="${c}"/>`));
-    body.push(text('More', { x: w - x, y: fy, size: 11, fill: p.muted, anchor: 'end' }));
-  }
+  body.push(text(`Last 12 months, updated ${updated}`, { x, y: fy, size: 11, fill: p.muted }));
   return svg({
     w, h: Math.ceil(fy + 20), p, body: body.join('\n'),
     title: `${num(cal.total)} contributions in the last year on ${s.active} active days. Current streak ${plural(s.current, 'day')}, longest ${plural(s.longest, 'day')}.`,
   });
-}
-
-/* ---------- recent repos ---------- */
-const LANG: Record<string, string> = {
-  TypeScript: '#3178c6', JavaScript: '#d4b106', Shell: '#89e051', PowerShell: '#4b83c4', Python: '#3572a5', Go: '#00add8',
-  'C#': '#2e9e3f', 'F#': '#b845fc', Astro: '#ff5d01', HTML: '#e34c26', CSS: '#8a5fc0', Java: '#b07219', Vue: '#41b883',
-};
-
-export function reposCard(a: GithubActivity, theme: Theme, size: Size): string {
-  const p = palettes[theme];
-  const wide = size === 'wide';
-  const w = WIDTH[size], x = PAD[size];
-  const cols = wide ? 2 : 1, gap = 14;
-  const repos = a.repos.slice(0, wide ? 6 : 4);
-  const cw = (w - 2 * x - gap * (cols - 1)) / cols;
-  const ch = 108, ip = 16, top = wide ? 40 : 36;
-  const maxChars = Math.floor((cw - 2 * ip) / (12 * CHAR));
-
-  const tile = (r: RepoActivity, i: number) => {
-    const rx = x + (i % cols) * (cw + gap);
-    const ry = top + 20 + Math.floor(i / cols) * (ch + gap);
-    const out = [
-      `<rect x="${r2(rx)}" y="${ry}" width="${r2(cw)}" height="${ch}" rx="8" fill="none" stroke="${p.border}"/>`,
-      text(wrap(r.name, Math.floor((cw - 2 * ip) / (14 * CHAR)), 1)[0], { x: rx + ip, y: ry + 27, size: 14, weight: 700, fill: p.accent }),
-      ...wrap(r.description, maxChars, 2).map((l, n) => text(l, { x: rx + ip, y: ry + 48 + n * 17, size: 12, fill: p.muted })),
-    ];
-    let mx = rx + ip;
-    const my = ry + ch - 14;
-    const meta = [r.language, r.commits ? plural(r.commits, 'commit') : '', r.prs ? plural(r.prs, 'PR') : ''].filter(Boolean);
-    if (r.language) {
-      out.push(`<circle cx="${r2(mx + 5)}" cy="${my - 4}" r="5" fill="${LANG[r.language] ?? p.muted}"/>`);
-      mx += 16;
-    }
-    for (const m of meta) {
-      out.push(text(m, { x: mx, y: my, size: 11, fill: p.text }));
-      mx += textWidth(m, 11) + 16;
-    }
-    return out.join('');
-  };
-
-  const rows = Math.ceil(repos.length / cols);
-  const h = top + 20 + rows * (ch + gap) - gap + 40;
-  const body = [
-    text('$ ls ~/repos', { x, y: top, size: wide ? 15 : 13, fill: p.accent }),
-    ...repos.map(tile),
-    text(`Public repos, last ${a.windowDays} days`, { x, y: h - 17, size: 11, fill: p.muted }),
-  ].join('\n');
-  return svg({ w, h, p, body, title: `Recently active repositories: ${repos.map((r) => r.name).join(', ')}` });
 }
 
 /* ---------- link buttons ---------- */

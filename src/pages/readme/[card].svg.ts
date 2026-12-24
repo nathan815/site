@@ -3,7 +3,7 @@
 import type { APIRoute } from 'astro';
 import { githubActivity } from '../../data/githubActivity';
 import { contacts, experience, profile } from '../../data/site';
-import { contributionsCard, headerCard, linkButton, reposCard, type LinkData, type Size, type Theme } from '../../readme/cards';
+import { headerCard, linkButton, statsCard, type LinkData, type Size, type Theme } from '../../readme/cards';
 
 const themes: Theme[] = ['light', 'dark'];
 const sizes: Size[] = ['wide', 'narrow'];
@@ -17,8 +17,7 @@ const header = {
 };
 const cards: Record<string, (t: Theme, s: Size) => string> = {
   header: (t, s) => headerCard(header, t, s),
-  contributions: (t, s) => contributionsCard(githubActivity, t, s),
-  repos: (t, s) => reposCard(githubActivity, t, s),
+  stats: (t, s) => statsCard(githubActivity, t, s),
 };
 
 const contact = (label: string): LinkData => {
