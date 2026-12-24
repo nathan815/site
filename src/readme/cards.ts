@@ -148,9 +148,10 @@ export function streaks(days: Day[], today: string, all?: AllTime | null): { cur
     else if (d.date < today) run = none;
     if (run.days > recent.days) recent = run;
   }
-  // The calendar covers one year. If the all-time data has the same run starting earlier, join them.
+  // The calendar covers one year. A run that reaches its first day may have started earlier, so look
+  // for the start in the all-time data. For any other run, the calendar already shows the start.
   const before = all?.latest;
-  if (run.days && before?.days && before.start < run.start && Date.parse(before.end) >= Date.parse(run.start) - DAY) {
+  if (run.days && run.start === days[0].date && before?.days && before.start < run.start && Date.parse(before.end) >= Date.parse(run.start) - DAY) {
     run = { start: before.start, end: run.end, days: Math.round((Date.parse(run.end) - Date.parse(before.start)) / DAY) + 1 };
   }
   // On a tie the earlier streak keeps the record.
