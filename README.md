@@ -25,10 +25,18 @@ Shows a contribution heatmap, a weekly contributions bar chart, and recently act
 
 - **Repos and counts:** public REST API, no token needed. A token only raises rate limits.
 - **Contribution calendar:** with `GITHUB_TOKEN` set it uses the official GraphQL API (a read-only token with access to public data is enough). Without one it falls back to the public profile page's calendar, which is unofficial and may break if GitHub changes the page.
-- **Failure:** each part fails on its own, the previous data is kept, and the build continues. Until the first successful run the graphs are hidden.
+- **All-time total and longest streak:** taken from the same calendar for each year since the account was created. They only show on the profile stats card.
+- **Failure:** each part fails on its own and the build continues with earlier data: the copy the last deploy published at `/readme/activity.json`, or the committed file if that is newer or the site cannot be reached. Until the first successful run the graphs are hidden.
 - **Freshness:** the data only updates when the site builds. `.github/workflows/daily-rebuild.yml` triggers a Netlify build every day through a build hook.
 
 The work activity charts (commits, PRs and AI sessions from a separate collector) are hidden until that project exists. See [issue 13](https://github.com/nathan815/site/issues/13).
+
+## GitHub profile graphics
+The images in the [profile README](https://github.com/nathan815/nathan815) are static SVGs built by this site from `src/data/site.ts` and the activity data above, so the daily rebuild refreshes them too. Drawing code is in `src/readme/cards.ts`, routes in `src/pages/readme/[card].svg.ts`.
+
+- **Cards:** `/readme/{header,stats}-{wide,narrow}-{light,dark}.svg`. The README picks one with `<picture>`; `narrow` is for phones.
+- **Link buttons:** `/readme/link-{site,linkedin,stackoverflow,devto}-{light,dark}.svg`.
+- **Keep the URLs stable:** the README points at them. GitHub proxies and caches the images, so changes can take a while to show.
 
 ## Backend (optional)
 A small Cloudflare Worker in `worker/` powers the terminal's live `status` and `ping` commands. See `worker/README.md`. Set `PUBLIC_API_URL` at build time to enable it. An earlier Go and Azure Container Apps version is documented for reference in `docs/azure-container-apps.md`.
