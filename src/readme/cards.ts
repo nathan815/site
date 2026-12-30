@@ -7,7 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AllTime, Calendar, GithubActivity, Streak } from '../data/githubActivity';
 
-export type Theme = 'light' | 'dark';
+// auto follows the browser's color scheme from inside the SVG. The README uses it for the phone cards:
+// when a theme is chosen on GitHub, GitHub rewrites every <source> that mentions prefers-color-scheme to
+// match always or never, which drops a max-width in the same media query.
+export type Theme = 'light' | 'dark' | 'auto';
 export type Size = 'wide' | 'narrow'; // narrow is for phones, where a wide card would shrink to unreadable text
 
 interface Palette {
@@ -15,10 +18,17 @@ interface Palette {
 }
 
 // Same values as src/styles/global.css.
-const palettes: Record<Theme, Palette> = {
+const fixed: Record<'light' | 'dark', Palette> = {
   light: { surface: '#ffffff', border: '#dde2e8', text: '#121820', muted: '#5b6676', accent: '#1f66c1' },
   dark: { surface: '#151a21', border: '#252c36', text: '#e6e9ee', muted: '#8a94a3', accent: '#5aa0e6' },
 };
+const keys = ['surface', 'border', 'text', 'muted', 'accent'] as const;
+const vars = (p: Palette) => keys.map((k) => `--${k}:${p[k]}`).join(';');
+const palettes: Record<Theme, Palette> = {
+  ...fixed,
+  auto: { surface: 'var(--surface)', border: 'var(--border)', text: 'var(--text)', muted: 'var(--muted)', accent: 'var(--accent)' },
+};
+const autoCss = `:root{${vars(fixed.light)}}@media (prefers-color-scheme:dark){:root{${vars(fixed.dark)}}}\n`;
 
 const WIDTH: Record<Size, number> = { wide: 840, narrow: 400 };
 const PAD: Record<Size, number> = { wide: 28, narrow: 20 };
@@ -52,7 +62,7 @@ function svg({ w, h, title, p, body, css = '', radius = 10 }: Doc): string {
 <style>
 @font-face{font-family:'JetBrains Mono';font-weight:100 800;src:url(data:font/woff2;base64,${fontData()}) format('woff2')}
 text{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre}
-${css}</style>
+${p === palettes.auto ? autoCss : ''}${css}</style>
 <rect ${box} fill="${p.surface}"/>
 ${body}
 <rect ${box} fill="none" stroke="${p.border}"/>

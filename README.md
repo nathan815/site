@@ -34,7 +34,7 @@ The work activity charts (commits, PRs and AI sessions from a separate collector
 ## GitHub profile graphics
 The images in the [profile README](https://github.com/nathan815/nathan815) are static SVGs built by this site from `src/data/site.ts` and the activity data above, so the daily rebuild refreshes them too. Drawing code is in `src/readme/cards.ts`, routes in `src/pages/readme/[card].svg.ts`.
 
-- **Cards:** `/readme/{header,stats}-{wide,narrow}-{light,dark}.svg`. The README picks one with `<picture>`; `narrow` is for phones.
+- **Cards:** `/readme/{header,stats}-{wide,narrow}-{light,dark,auto}.svg`. The README picks one with `<picture>`; `narrow` is for phones. Never put `max-width` and `prefers-color-scheme` in the same `<source>`: when a theme is chosen on GitHub, it drops the width part. The phone cards use `auto`, which switches color inside the SVG.
 - **Link buttons:** `/readme/link-{site,linkedin,stackoverflow,devto}-{light,dark}.svg`.
 - **Keep the URLs stable:** the README points at them. GitHub proxies and caches the images, so changes can take a while to show.
 
