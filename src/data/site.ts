@@ -126,7 +126,7 @@ export const experience: Job[] = [
   {
     role: 'Software Engineering Intern',
     org: 'Criteo',
-    logo: '/logos/criteo.png',
+    logo: '/logos/crto.png', // not "criteo": ad blockers block image URLs containing that name
     period: 'Summer 2019 · Fall 2019 – Spring 2020',
     summary: 'Scala and Spark pipeline that processes millions of advertiser products.',
     points: [
