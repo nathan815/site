@@ -6,6 +6,7 @@ import { contacts, experience, profile } from '../../data/site';
 import { headerCard, linkButton, statsCard, type LinkData, type Size, type Theme } from '../../readme/cards';
 
 const themes: Theme[] = ['light', 'dark'];
+const cardThemes: Theme[] = [...themes, 'auto'];
 const sizes: Size[] = ['wide', 'narrow'];
 
 const header = {
@@ -40,7 +41,7 @@ const links: Record<string, LinkData> = {
 
 export const getStaticPaths = () => [
   ...Object.entries(cards).flatMap(([name, render]) =>
-    sizes.flatMap((s) => themes.map((t) => ({ params: { card: `${name}-${s}-${t}` }, props: { svg: render(t, s) } }))),
+    sizes.flatMap((s) => cardThemes.map((t) => ({ params: { card: `${name}-${s}-${t}` }, props: { svg: render(t, s) } }))),
   ),
   ...Object.entries(links).flatMap(([name, link]) => themes.map((t) => ({ params: { card: `link-${name}-${t}` }, props: { svg: linkButton(link, t) } }))),
 ];
